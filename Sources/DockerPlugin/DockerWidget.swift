@@ -93,9 +93,9 @@ public final class DockerWidget: StatusBarWidget {
                 self.refreshPopup()
                 Task {
                     if state == "running" {
-                        _ = try? await ShellCommand.run("docker", arguments: ["stop", name])
+                        _ = try? await ShellCommand.run("docker", arguments: ["stop", "--", name])
                     } else {
-                        _ = try? await ShellCommand.run("docker", arguments: ["start", name])
+                        _ = try? await ShellCommand.run("docker", arguments: ["start", "--", name])
                     }
                     self.transitioningContainers.removeValue(forKey: name)
                     self.update()

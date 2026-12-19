@@ -86,10 +86,16 @@ final class DockerService: @unchecked Sendable {
         }
     }
 
+    /// The project comes from a container label, which any `docker run --label` can set. The
+    /// `=` form keeps a name starting with `-` a value; `-p NAME` parses it as options.
+    private func composeArguments(_ project: String, _ command: String) -> [String] {
+        ["compose", "--project-name=\(project)", command]
+    }
+
     func startProject(_ project: String) async {
         do {
             _ = try await ShellCommand.run(
-                "docker", arguments: ["compose", "-p", project, "start"],
+                "docker", arguments: composeArguments(project, "start"),
                 timeout: 30
             )
         } catch {
@@ -100,7 +106,7 @@ final class DockerService: @unchecked Sendable {
     func stopProject(_ project: String) async {
         do {
             _ = try await ShellCommand.run(
-                "docker", arguments: ["compose", "-p", project, "stop"],
+                "docker", arguments: composeArguments(project, "stop"),
                 timeout: 30
             )
         } catch {
