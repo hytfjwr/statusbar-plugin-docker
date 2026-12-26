@@ -1,3 +1,4 @@
+import Foundation
 import OSLog
 import StatusBarKit
 import SwiftUI
@@ -57,32 +58,86 @@ final class DockerService: @unchecked Sendable {
         }
     }
 
+    /// Reading the endpoint files and the socket blocks, so it stays off the main and cooperative threads.
+    private let socketQueue = DispatchQueue(label: "com.statusbar.docker.socket", qos: .utility)
+
     func fetchContainers() async -> Result {
         do {
-            let output = try await ShellCommand.run(
-                "docker",
-                arguments: [
-                    "ps", "-a", "--format",
-                    "{{.Names}}\t{{.State}}\t{{.Label \"com.docker.compose.project\"}}",
-                ]
-            )
-            guard !output.isEmpty else {
-                return Result(available: true, containers: [])
+            if let containers = try await listContainersOverSocket() {
+                return Result(available: true, containers: containers)
             }
-
-            let containers = output.split(separator: "\n").compactMap { line -> Container? in
-                let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
-                guard parts.count >= 2 else {
-                    return nil
-                }
-                let project = parts.count >= 3 && !parts[2].isEmpty ? String(parts[2]) : nil
-                return Container(name: String(parts[0]), state: String(parts[1]), composeProject: project)
-            }
-
-            return Result(available: true, containers: containers)
+            return try await Result(available: true, containers: listContainersWithCommandLine())
         } catch {
             logger.debug("fetchContainers failed: \(error.localizedDescription)")
             return Result(available: false, containers: [])
+        }
+    }
+
+    /// Returns nil when only the `docker` CLI can reach the endpoint.
+    private func listContainersOverSocket() async throws -> [Container]? {
+        try await withCheckedThrowingContinuation { continuation in
+            socketQueue.async {
+                continuation.resume(with: Swift.Result<[Container]?, any Error> {
+                    // Resolved on every call, to follow `docker context use`.
+                    let endpoint = DockerEndpoint.resolve(
+                        environment: ProcessInfo.processInfo.environment,
+                        homeDirectory: NSHomeDirectory()
+                    )
+                    guard case let .unixSocket(path) = endpoint else {
+                        return nil
+                    }
+                    let json = try UnixSocketHTTP.get("/containers/json?all=1", socketPath: path, timeout: 5)
+                    return try Self.parseContainers(json)
+                })
+            }
+        }
+    }
+
+    private struct APIContainer: Decodable {
+        let names: [String]?
+        let state: String?
+        let labels: [String: String]?
+
+        enum CodingKeys: String, CodingKey {
+            case names = "Names"
+            case state = "State"
+            case labels = "Labels"
+        }
+    }
+
+    /// Parses the response of `GET /containers/json`, keeping its order.
+    static func parseContainers(_ json: Data) throws -> [Container] {
+        try JSONDecoder().decode([APIContainer].self, from: json).map { container in
+            // The same name as `docker ps` shows: link aliases look like `other/alias`.
+            let names = (container.names ?? []).map { $0.hasPrefix("/") ? String($0.dropFirst()) : $0 }
+            let project = container.labels?["com.docker.compose.project"]
+            return Container(
+                name: names.first { !$0.contains("/") } ?? names.joined(separator: ","),
+                state: container.state ?? "",
+                composeProject: project?.isEmpty == false ? project : nil
+            )
+        }
+    }
+
+    private func listContainersWithCommandLine() async throws -> [Container] {
+        let output = try await ShellCommand.run(
+            "docker",
+            arguments: [
+                "ps", "-a", "--format",
+                "{{.Names}}\t{{.State}}\t{{.Label \"com.docker.compose.project\"}}",
+            ]
+        )
+        guard !output.isEmpty else {
+            return []
+        }
+
+        return output.split(separator: "\n").compactMap { line -> Container? in
+            let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count >= 2 else {
+                return nil
+            }
+            let project = parts.count >= 3 && !parts[2].isEmpty ? String(parts[2]) : nil
+            return Container(name: String(parts[0]), state: String(parts[1]), composeProject: project)
         }
     }
 
