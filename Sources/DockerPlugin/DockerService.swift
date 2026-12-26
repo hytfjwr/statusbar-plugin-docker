@@ -5,7 +5,7 @@ import SwiftUI
 private let logger = Logger(subsystem: "com.statusbar", category: "DockerService")
 
 final class DockerService: @unchecked Sendable {
-    struct Container {
+    struct Container: Equatable {
         let name: String
         let state: String
         let composeProject: String?
