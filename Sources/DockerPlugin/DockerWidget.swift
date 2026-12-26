@@ -15,7 +15,7 @@ public final class DockerWidget: StatusBarWidget {
     private var timer: AnyCancellable?
     private let service = DockerService()
     private var popupPanel: PopupPanel?
-    private var containers: [DockerService.Container] = []
+    private(set) var containers: [DockerService.Container] = []
     private var transitioningContainers: [String: String] = [:]
     private var transitioningProjects: [String: String] = [:]
     private var collapsedProjects: Set<String> = []
@@ -38,14 +38,27 @@ public final class DockerWidget: StatusBarWidget {
         popupPanel?.hidePopup()
     }
 
-    private func update() {
+    /// - Parameter afterAction: The user started or stopped something, so the popup drops its
+    ///   "starting" / "stopping" label even when the container list comes back unchanged.
+    private func update(afterAction: Bool = false) {
         Task { @MainActor in
             let result = await service.fetchContainers()
-            self.containers = result.containers
-            if self.popupPanel?.isVisible == true {
+            let changed = self.apply(result.containers)
+            if changed || afterAction, self.popupPanel?.isVisible == true {
                 popupPanel?.updateContent(makePopupContent())
             }
         }
+    }
+
+    /// Stores the list only when it differs: `@Observable` notifies on every assignment, and each
+    /// notification redraws the bar on every display.
+    @discardableResult
+    func apply(_ newContainers: [DockerService.Container]) -> Bool {
+        guard newContainers != containers else {
+            return false
+        }
+        containers = newContainers
+        return true
     }
 
     public func body() -> some View {
@@ -98,7 +111,7 @@ public final class DockerWidget: StatusBarWidget {
                         _ = try? await ShellCommand.run("docker", arguments: ["start", "--", name])
                     }
                     self.transitioningContainers.removeValue(forKey: name)
-                    self.update()
+                    self.update(afterAction: true)
                 }
             },
             onToggleProject: { [weak self] project, allRunning in
@@ -118,7 +131,7 @@ public final class DockerWidget: StatusBarWidget {
                     for container in self.containers where container.composeProject == project {
                         self.transitioningContainers.removeValue(forKey: container.name)
                     }
-                    self.update()
+                    self.update(afterAction: true)
                 }
             },
             onToggleExpansion: { [weak self] project in
